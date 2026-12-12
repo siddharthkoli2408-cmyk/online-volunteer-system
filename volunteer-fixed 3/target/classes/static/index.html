@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Volunteer Management System</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Arial,sans-serif;background:#f1f5f9;color:#1e293b}
+header{background:#1e3a8a;color:#fff;padding:20px;text-align:center}
+header h1{margin:0 0 5px}header p{margin:0}
+main{max-width:1000px;margin:25px auto;padding:15px}
+.card{background:#fff;padding:20px;border-radius:12px;margin-bottom:20px;box-shadow:0 3px 10px #0001}
+input,textarea,select{width:100%;padding:11px;margin:8px 0;border:1px solid #cbd5e1;border-radius:6px;font:inherit}
+button{padding:10px 16px;margin:5px 3px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer;font:inherit}
+button:hover{opacity:.9}button:disabled{opacity:.5;cursor:not-allowed}
+.success{background:#16a34a}.danger{background:#dc2626}.secondary{background:#475569}
+.event{border:1px solid #ddd;padding:15px;margin:12px 0;border-radius:8px}
+.event h3,.event h4{margin-top:0}
+nav{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:20px}
+nav button{background:#334155}nav button.active{background:#2563eb}
+.topbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.badge{display:inline-block;padding:4px 10px;border-radius:15px;background:#fef3c7;color:#92400e;font-size:.85em}
+.badge.approved{background:#dcfce7;color:#166534}.badge.rejected{background:#fee2e2;color:#991b1b}
+.msg{padding:10px 14px;border-radius:6px;margin-bottom:15px}
+.msg.error{background:#fee2e2;color:#991b1b}.msg.ok{background:#dcfce7;color:#166534}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>Volunteer Management System</h1>
+  <p>Community Events and Volunteer Management</p>
+</header>
+<main>
+  <div id="message" class="msg hidden"></div>
+  <div id="app"></div>
+</main>
+
+<script>
+/* ================= HELPERS ================= */
+let currentUser = null;
+
+const el = id => document.getElementById(id);
+
+function escapeHTML(v) {
+  return String(v ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+let msgTimer;
+function notify(text, type = "ok") {
+  const box = el("message");
+  box.textContent = text;
+  box.className = "msg " + type;
+  clearTimeout(msgTimer);
+  msgTimer = setTimeout(() => box.className = "msg hidden", 5000);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+/** Calls the backend. Throws Error(message) for non-2xx responses. */
+async function api(path, method = "GET", body) {
+  const options = { method, credentials: "same-origin", headers: {} };
+  if (body !== undefined) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(path, options);
+  } catch (e) {
+    throw new Error("Cannot reach the server. Is the backend running?");
+  }
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* empty body */ }
+  if (!res.ok) {
+    if (res.status === 401 && currentUser) {   // session expired
+      currentUser = null;
+      home();
+    }
+    throw new Error((data && data.error) || "Request failed (" + res.status + ")");
+  }
+  return data;
+}
+
+/** Wraps an async UI action so errors show as a message instead of breaking the page. */
+async function run(fn) {
+  try { await fn(); } catch (e) { notify(e.message, "error"); }
+}
+
+const badge = s => `<span class="badge ${escapeHTML(s)}">${escapeHTML(s)}</span>`;
+
+/* ================= AUTH SCREEN ================= */
+function home() {
+  el("app").innerHTML = `
+    <div class="card">
+      <h2>Login</h2>
+      <input id="loginEmail" placeholder="Email" autocomplete="username">
+      <input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password">
+      <label>Login as</label>
+      <select id="loginRole">
+        <option value="volunteer">Volunteer</option>
+        <option value="coordinator">Coordinator</option>
+        <option value="admin">Administrator</option>
+      </select>
+      <button onclick="login()">Login</button>
+    </div>
+    <div class="card">
+      <h2>Register</h2>
+      <input id="regName" placeholder="Full Name">
+      <input id="regEmail" placeholder="Email">
+      <input id="regPhone" placeholder="Phone">
+      <input id="regPassword" type="password" placeholder="Password (min 6 characters)" autocomplete="new-password">
+      <input id="regSkills" placeholder="Skills">
+      <label>Register as</label>
+      <select id="regRole">
+        <option value="volunteer">Volunteer</option>
+        <option value="coordinator">Coordinator (needs admin approval)</option>
+      </select>
+      <button class="success" onclick="register()">Register</button>
+    </div>`;
+}
+
+function register() {
+  return run(async () => {
+    const body = {
+      name: el("regName").value.trim(),
+      email: el("regEmail").value.trim(),
+      phone: el("regPhone").value.trim(),
+      password: el("regPassword").value,
+      skills: el("regSkills").value.trim(),
+      role: el("regRole").value
+    };
+    if (!body.name || !body.email || !body.phone || !body.password) {
+      return notify("Please fill all required fields", "error");
+    }
+    const res = await api("/api/auth/register", "POST", body);
+    notify(res.message);
+    home();
+  });
+}
+
+function login() {
+  return run(async () => {
+    const res = await api("/api/auth/login", "POST", {
+      email: el("loginEmail").value.trim(),
+      password: el("loginPassword").value,
+      role: el("loginRole").value
+    });
+    currentUser = res.user;
+    showDashboard();
+  });
+}
+
+function logout() {
+  return run(async () => {
+    try { await api("/api/auth/logout", "POST"); } finally {
+      currentUser = null;
+      home();
+    }
+  });
+}
+
+function showDashboard() {
+  if (currentUser.role === "admin") renderAdmin();
+  else if (currentUser.role === "coordinator") renderCoordinator();
+  else renderVolunteer();
+}
+
+function dashboardShell(title, navHtml) {
+  el("app").innerHTML = `
+    <div class="card">
+      <div class="topbar">
+        <div><h2>${escapeHTML(title)}</h2><p>Welcome ${escapeHTML(currentUser.name)}</p></div>
+        <button class="danger" onclick="logout()">Logout</button>
+      </div>
+      ${navHtml ? `<nav>${navHtml}</nav>` : ""}
+      <div id="section"></div>
+    </div>`;
+}
+
+/* ================= ADMIN ================= */
+const adminTabs = {
+  events: ["Events", () => adminEvents()],
+  users: ["Users", () => adminUsers()],
+  applications: ["Applications", () => adminApplications()],
+  coordinators: ["Coordinator Requests", () => adminCoordinators()]
+};
+
+function renderAdmin() {
+  dashboardShell("Administrator Dashboard",
+    Object.entries(adminTabs).map(([k, [label]]) =>
+      `<button data-tab="${k}" onclick="adminTab('${k}')">${label}</button>`).join(""));
+  adminTab("events");
+}
+
+function adminTab(key) {
+  document.querySelectorAll("nav button[data-tab]").forEach(b =>
+    b.classList.toggle("active", b.dataset.tab === key));
+  return run(adminTabs[key][1]);
+}
+
+async function adminEvents() {
+  const [coordinators, events] = await Promise.all([
+    api("/api/users/coordinators"), api("/api/events")
+  ]);
+  el("section").innerHTML = `
+    <h3>Create Event</h3>
+    <input id="eventName" placeholder="Event name">
+    <textarea id="eventDescription" placeholder="Event description"></textarea>
+    <input id="eventDate" type="date">
+    <input id="eventLocation" placeholder="Event location">
+    <input id="eventTasks" placeholder="Tasks for volunteers">
+    <label>Assign Coordinator</label>
+    <select id="eventCoordinator">
+      <option value="">Select Coordinator</option>
+      ${coordinators.map(c => `<option value="${escapeHTML(c.email)}">${escapeHTML(c.name)} - ${escapeHTML(c.email)}</option>`).join("")}
+    </select>
+    <button class="success" id="createEventBtn" onclick="createEvent()">Create Event</button>
+    <h3>All Events</h3>
+    ${events.map(e => `
+      <div class="event">
+        <h3>${escapeHTML(e.title)}</h3>
+        <p>${escapeHTML(e.description)}</p>
+        <p><b>Date:</b> ${escapeHTML(e.date)}</p>
+        <p><b>Location:</b> ${escapeHTML(e.location)}</p>
+        <p><b>Tasks:</b> ${escapeHTML(e.tasks)}</p>
+        <p><b>Coordinator:</b> ${escapeHTML(e.coordinator || "Unassigned")}</p>
+        <button class="danger" onclick="deleteEvent(${Number(e.id)})">Delete</button>
+      </div>`).join("") || "<p>No events created.</p>"}`;
+}
+
+function createEvent() {
+  return run(async () => {
+    const body = {
+      title: el("eventName").value.trim(),
+      description: el("eventDescription").value.trim(),
+      date: el("eventDate").value,
+      location: el("eventLocation").value.trim(),
+      tasks: el("eventTasks").value.trim(),
+      coordinator: el("eventCoordinator").value
+    };
+    if (Object.values(body).some(v => !v)) {
+      return notify("Please fill all event fields", "error");
+    }
+    const btn = el("createEventBtn");
+    btn.disabled = true;
+    try {
+      await api("/api/events", "POST", body);
+      notify("Event created successfully!");
+      await adminEvents();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+function deleteEvent(id) {
+  if (!confirm("Delete this event and its applications?")) return;
+  return run(async () => {
+    await api("/api/events/" + id, "DELETE");
+    notify("Event deleted");
+    await adminEvents();
+  });
+}
+
+async function adminUsers() {
+  const users = await api("/api/users");
+  el("section").innerHTML = `<h3>All Users</h3>` + users.map(u => `
+    <div class="event">
+      <p><b>Name:</b> ${escapeHTML(u.name)}</p>
+      <p><b>Email:</b> ${escapeHTML(u.email)}</p>
+      <p><b>Phone:</b> ${escapeHTML(u.phone)}</p>
+      <p><b>Role:</b> ${escapeHTML(u.role)} ${badge(u.status)}</p>
+      ${u.role !== "admin" ? `<button class="danger" onclick="deleteUser(${Number(u.id)})">Delete</button>` : ""}
+    </div>`).join("");
+}
+
+function deleteUser(id) {
+  if (!confirm("Delete this user?")) return;
+  return run(async () => {
+    await api("/api/users/" + id, "DELETE");
+    notify("User deleted");
+    await adminUsers();
+  });
+}
+
+function applicationCards(apps, canReview, reload) {
+  return apps.map(a => `
+    <div class="event">
+      <p><b>Volunteer:</b> ${escapeHTML(a.volunteerName)} (${escapeHTML(a.volunteerEmail)})</p>
+      <p><b>Event:</b> ${escapeHTML(a.eventTitle)}</p>
+      <p><b>Status:</b> ${badge(a.status)}</p>
+      ${canReview ? `
+        <button class="success" onclick="setApplicationStatus(${Number(a.id)},'approved','${reload}')">Approve</button>
+        <button class="danger" onclick="setApplicationStatus(${Number(a.id)},'rejected','${reload}')">Reject</button>` : ""}
+    </div>`).join("");
+}
+
+function setApplicationStatus(id, status, reload) {
+  return run(async () => {
+    await api("/api/applications/" + id + "/status", "PUT", { status });
+    notify("Application " + status);
+    await (reload === "coordinator" ? coordinatorEvents() : adminApplications());
+  });
+}
+
+async function adminApplications() {
+  const apps = await api("/api/applications");
+  el("section").innerHTML = `<h3>Volunteer Applications</h3>` +
+    (applicationCards(apps, true, "admin") || "<p>No applications.</p>");
+}
+
+async function adminCoordinators() {
+  const requests = await api("/api/users/coordinators/pending");
+  el("section").innerHTML = `<h3>Coordinator Requests</h3>` + (requests.map(u => `
+    <div class="event">
+      <p><b>Name:</b> ${escapeHTML(u.name)}</p>
+      <p><b>Email:</b> ${escapeHTML(u.email)}</p>
+      <p><b>Phone:</b> ${escapeHTML(u.phone)}</p>
+      <p><b>Skills:</b> ${escapeHTML(u.skills)}</p>
+      <button class="success" onclick="approveCoordinator(${Number(u.id)})">Approve</button>
+      <button class="danger" onclick="rejectCoordinator(${Number(u.id)})">Reject</button>
+    </div>`).join("") || "<p>No pending coordinator requests.</p>");
+}
+
+function approveCoordinator(id) {
+  return run(async () => {
+    await api("/api/users/" + id + "/approve", "PUT");
+    notify("Coordinator approved successfully!");
+    await adminCoordinators();
+  });
+}
+
+function rejectCoordinator(id) {
+  if (!confirm("Reject and delete this coordinator request?")) return;
+  return run(async () => {
+    await api("/api/users/" + id, "DELETE");
+    notify("Request rejected");
+    await adminCoordinators();
+  });
+}
+
+/* ================= COORDINATOR ================= */
+function renderCoordinator() {
+  dashboardShell("Coordinator Dashboard", "");
+  run(coordinatorEvents);
+}
+
+async function coordinatorEvents() {
+  const [events, apps] = await Promise.all([api("/api/events"), api("/api/applications")]);
+  el("section").innerHTML = `<p>Your assigned events: ${events.length}</p>` + (events.map(e => {
+    const mine = apps.filter(a => a.eventId === e.id);
+    return `
+      <div class="event">
+        <h3>${escapeHTML(e.title)}</h3>
+        <p>${escapeHTML(e.description)}</p>
+        <p><b>Date:</b> ${escapeHTML(e.date)}</p>
+        <p><b>Location:</b> ${escapeHTML(e.location)}</p>
+        <p><b>Tasks:</b> ${escapeHTML(e.tasks)}</p>
+        <h4>Volunteers</h4>
+        ${applicationCards(mine, true, "coordinator") || "<p>No volunteers applied.</p>"}
+      </div>`;
+  }).join("") || "<p>No events assigned to you.</p>");
+}
+
+/* ================= VOLUNTEER ================= */
+function renderVolunteer() {
+  dashboardShell("Volunteer Dashboard", "");
+  run(volunteerEvents);
+}
+
+async function volunteerEvents() {
+  const [events, apps] = await Promise.all([api("/api/events"), api("/api/applications")]);
+  const applied = new Set(apps.map(a => a.eventId));
+  el("section").innerHTML = `
+    <h3>Available Events</h3>
+    ${events.map(e => `
+      <div class="event">
+        <h3>${escapeHTML(e.title)}</h3>
+        <p>${escapeHTML(e.description)}</p>
+        <p><b>Date:</b> ${escapeHTML(e.date)}</p>
+        <p><b>Location:</b> ${escapeHTML(e.location)}</p>
+        <p><b>Tasks:</b> ${escapeHTML(e.tasks)}</p>
+        ${applied.has(e.id)
+          ? `<span class="badge">Already Applied</span>`
+          : `<button class="success" onclick="applyEvent(${Number(e.id)})">Apply</button>`}
+      </div>`).join("") || "<p>No events available.</p>"}
+    <h3>My Applications</h3>
+    ${apps.map(a => `
+      <div class="event">
+        <p><b>Event:</b> ${escapeHTML(a.eventTitle)}</p>
+        <p><b>Status:</b> ${badge(a.status)}</p>
+        <button class="secondary" onclick="withdrawApplication(${Number(a.id)})">Withdraw</button>
+      </div>`).join("") || "<p>No applications yet.</p>"}`;
+}
+
+function applyEvent(eventId) {
+  return run(async () => {
+    await api("/api/applications", "POST", { eventId });
+    notify("Application submitted successfully!");
+    await volunteerEvents();
+  });
+}
+
+function withdrawApplication(id) {
+  if (!confirm("Withdraw this application?")) return;
+  return run(async () => {
+    await api("/api/applications/" + id, "DELETE");
+    notify("Application withdrawn");
+    await volunteerEvents();
+  });
+}
+
+/* ================= START ================= */
+(async function start() {
+  try {
+    currentUser = await api("/api/auth/me");   // restore session after page reload
+    showDashboard();
+  } catch (e) {
+    currentUser = null;
+    home();
+  }
+})();
+</script>
+</body>
+</html>
